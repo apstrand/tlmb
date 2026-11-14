@@ -19,8 +19,12 @@ rm -f "$SENT"/*.eml
 # Stands in for the person at $EDITOR: fills in what the template left blank
 # and writes a body, the way someone would before saving and quitting.
 EDITOR_SCRIPT=/tmp/mailbox-e2e-editor.sh
+# With $EDITOR_NOOP present it saves nothing, like quitting without a change.
+EDITOR_NOOP=/tmp/mailbox-e2e-editor-noop
+rm -f "$EDITOR_NOOP"
 cat >"$EDITOR_SCRIPT" <<'SH'
 #!/bin/sh
+[ -e /tmp/mailbox-e2e-editor-noop ] && exit 0
 sed -i -e 's/^To: *$/To: alice@example.com/' \
   -e 's/^Subject: *$/Subject: e2e tui send/' "$1"
 printf '%s\n' "${MAILBOX_E2E_BODY:-hello from the tui}" >>"$1"
@@ -40,6 +44,19 @@ wait_pane() {
   done
   tmux capture-pane -t "$PANE" -pe >"$EVIDENCE/tui-send-${name}-timeout.txt"
   echo "timed out waiting for '$needle' on screen:" >&2
+  pane >&2
+  exit 1
+}
+# The question after the editor is on the ordinary screen, under any earlier
+# ones, so this waits for the nth of them.
+wait_prompt() {
+  local n=$1 name=$2
+  for _ in $(seq 75); do
+    (($(pane | grep -c -F "[y]es, [e]dit") >= n)) && return 0
+    sleep 0.2
+  done
+  tmux capture-pane -t "$PANE" -pe >"$EVIDENCE/tui-send-${name}-timeout.txt"
+  echo "timed out waiting for send question $n:" >&2
   pane >&2
   exit 1
 }
@@ -66,16 +83,35 @@ for _ in $(seq 10); do pane | grep -F -q "syncing" && break; sleep 0.2; done
 for _ in $(seq 75); do pane | grep -F -q "syncing" || break; sleep 0.2; done
 tmux capture-pane -t "$PANE" -pe >"$EVIDENCE/tui-send-1-start.txt"
 
-# 1. Compose a new message with `m`.
+# 0. Backing out sends nothing: quitting the editor without a change, and
+# answering no to the question after it.
+touch "$EDITOR_NOOP"
+tmux send-keys -t "$PANE" r
+wait_pane "nothing sent" unchanged
+rm -f "$EDITOR_NOOP"
+tmux send-keys -t "$PANE" r
+wait_prompt 1 declined-question
+tmux send-keys -t "$PANE" n Enter
+wait_pane "nothing sent" declined
+wait_pane "Invoice 42" declined-repaint
+
+# 1. Compose a new message with `m`, and say yes.
 tmux send-keys -t "$PANE" m
+wait_prompt 2 compose-question
+tmux send-keys -t "$PANE" y Enter
 wait_pane "composed" composed
 # The editor had the terminal; coming back has to repaint the list, not just
 # the status line under a blank screen.
 wait_pane "Invoice 42" composed-repaint
 tmux capture-pane -t "$PANE" -pe >"$EVIDENCE/tui-send-2-composed.txt"
 
-# 2. Reply with `r` to the message under the cursor.
+# 2. Reply with `r` to the message under the cursor; `e` goes back into the
+# editor once before sending.
 tmux send-keys -t "$PANE" r
+wait_prompt 3 reply-question
+tmux send-keys -t "$PANE" e Enter
+wait_prompt 4 reply-question-again
+tmux send-keys -t "$PANE" y Enter
 wait_pane "reply queued" reply
 wait_pane "Invoice 42" reply-repaint
 tmux capture-pane -t "$PANE" -pe >"$EVIDENCE/tui-send-3-replied.txt"
@@ -88,6 +124,9 @@ tmux send-keys -t "$PANE" @
 wait_sent 2
 for _ in $(seq 50); do pane | grep -F -q "syncing" || break; sleep 0.2; done
 tmux capture-pane -t "$PANE" -pe >"$EVIDENCE/tui-send-4-synced.txt"
+
+sleep 1
+(($(sent_count) == 2)) || { echo "wanted 2 messages in the sink, got $(sent_count)" >&2; exit 1; }
 
 composed=$(grep -l -F "Subject: e2e tui send" "$SENT"/*.eml | head -1 || true)
 [[ -n $composed ]] || { echo "the composed mail is not in the sink" >&2; cat "$SENT"/*.eml >&2; exit 1; }

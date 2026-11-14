@@ -40,6 +40,7 @@ fn main() -> ExitCode {
     let out = Out::new(&cli.global);
 
     match run(&cli, &out) {
+        Ok(()) if sending::nothing_queued_exit() => ExitCode::from(1),
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             out.error(&err.to_response());

@@ -91,6 +91,12 @@ SMTP and files the Sent copy. This means a network failure leaves something
 retryable instead of eating the draft. The status line says *queued* for this
 reason. `Ctrl+Enter` sends; `Escape` closes the compose window.
 
+In the terminal, `m`, `r` and `F` open your `$EDITOR`. Quitting it without
+changing anything sends nothing. Otherwise you are asked `send to …? [y]es,
+[e]dit, [N]o`; `e` goes back into the editor, and anything but `y` keeps the
+message out of the outbox. `mailbox compose` and `mailbox reply` ask the same
+on a terminal; `--yes` skips the question.
+
 ## Useful keys
 
 Press `?` or **Help** for the complete small list.

@@ -836,11 +836,7 @@ fn suspended_task(
         }
         SuspendedTask::Compose => {
             let status = std::process::Command::new(&exe).arg("compose").status()?;
-            Ok(if status.success() {
-                "composed".into()
-            } else {
-                "compose cancelled".into()
-            })
+            Ok(editor_outcome(status, "composed", "compose"))
         }
         SuspendedTask::Reply { id, all } => {
             let mut command = std::process::Command::new(&exe);
@@ -849,11 +845,7 @@ fn suspended_task(
                 command.arg("--all");
             }
             let status = command.status()?;
-            Ok(if status.success() {
-                "reply queued".into()
-            } else {
-                "reply cancelled".into()
-            })
+            Ok(editor_outcome(status, "reply queued", "reply"))
         }
         SuspendedTask::Forward { id } => {
             let status = std::process::Command::new(&exe)
@@ -861,12 +853,18 @@ fn suspended_task(
                 .arg(id)
                 .arg("--forward")
                 .status()?;
-            Ok(if status.success() {
-                "forward queued".into()
-            } else {
-                "forward cancelled".into()
-            })
+            Ok(editor_outcome(status, "forward queued", "forward"))
         }
+    }
+}
+
+/// What a `compose` or `reply` child's exit status means for the status line.
+/// It exits 1 when the person backed out, so nothing was queued.
+fn editor_outcome(status: std::process::ExitStatus, done: &str, what: &str) -> String {
+    match status.code() {
+        Some(0) => done.to_string(),
+        Some(1) => "nothing sent".to_string(),
+        _ => format!("{what} failed ({status})"),
     }
 }
 

@@ -5,7 +5,8 @@
 //! and let a separate flush put it on the wire. Nothing in this file talks to
 //! an SMTP server.
 
-use std::io::Read;
+use std::io::{IsTerminal, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use mailbox_api::{Address, OutboxList, SendResult};
 use mailbox_core::compose::{Attachment, Draft};
@@ -67,14 +68,26 @@ pub fn compose(ctx: &Ctx<'_>, args: &ComposeArgs) -> Result<()> {
         args.to.join(", "),
         args.subject.clone().unwrap_or_default()
     );
-    let edited = edit_in_editor(&session.config.general.editor, &template)?;
+    let Some(edited) = edit_until_sure(
+        ctx,
+        &session.config.general.editor,
+        &template,
+        !args.draft,
+        |text| {
+            let draft = draft_from_edited(text)?;
+            Ok(describe(&draft.to, &draft.subject))
+        },
+    )?
+    else {
+        return Ok(());
+    };
     let mut draft = draft_from_edited(&edited)?;
     draft.from = parse_one(args.from.as_deref())?;
     draft.attachments = load_attachments(&args.attach)?;
 
     if draft.body.trim().is_empty() && draft.attachments.is_empty() {
         // An empty buffer is how every editor-driven tool says "cancel".
-        ctx.out.print(ctx.out.dim("empty message — nothing queued"));
+        nothing_queued(ctx, "empty message");
         return Ok(());
     }
 
@@ -129,8 +142,18 @@ pub fn reply(ctx: &Ctx<'_>, args: &ReplyArgs) -> Result<()> {
     // goes above it, which is where a reply belongs.
     draft.body = match &args.body {
         Some(b) => format!("{b}{}", draft.body),
-        None if std::io::IsTerminal::is_terminal(&std::io::stdin()) => {
-            edit_in_editor(&session.config.general.editor, &draft.body)?
+        None if std::io::stdin().is_terminal() => {
+            let summary = describe(&draft.to, &draft.subject);
+            match edit_until_sure(
+                ctx,
+                &session.config.general.editor,
+                &draft.body,
+                !args.draft,
+                |_| Ok(summary.clone()),
+            )? {
+                Some(text) => text,
+                None => return Ok(()),
+            }
         }
         None => format!("{}{}", read_stdin_text()?, draft.body),
     };
@@ -475,6 +498,80 @@ fn draft_from_rfc5322(bytes: &[u8], args: &SendArgs) -> Result<Draft> {
         ));
     }
     Ok(draft)
+}
+
+/// Set when an editor session ended without queueing anything, so the process
+/// exits 1: the terminal interface runs `compose` and `reply` as children and
+/// has only the exit status to tell "queued" from "nothing sent".
+static NOTHING_QUEUED: AtomicBool = AtomicBool::new(false);
+
+pub fn nothing_queued_exit() -> bool {
+    NOTHING_QUEUED.load(Ordering::Relaxed)
+}
+
+fn nothing_queued(ctx: &Ctx<'_>, why: &str) {
+    NOTHING_QUEUED.store(true, Ordering::Relaxed);
+    ctx.out
+        .print(ctx.out.dim(&format!("{why} — nothing queued")));
+}
+
+/// "To alice@example.com: Lunch", for the question before sending.
+fn describe(to: &[Address], subject: &str) -> String {
+    let to = to
+        .iter()
+        .map(|a| a.address.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let to = if to.is_empty() {
+        "nobody yet".to_string()
+    } else {
+        to
+    };
+    if subject.is_empty() {
+        format!("to {to}")
+    } else {
+        format!("to {to}: {subject}")
+    }
+}
+
+/// Runs the editor on `template` and returns the text to queue, or `None`
+/// when nothing should be.
+///
+/// Quitting the editor without changing anything is a cancel: otherwise a
+/// reply someone backed out of goes out as the bare quote. On a terminal,
+/// and unless `--yes`, it then asks before queueing, with `e` to go back
+/// into the editor; `--draft` saves rather than sends, so it does not ask.
+fn edit_until_sure(
+    ctx: &Ctx<'_>,
+    editor: &str,
+    template: &str,
+    ask: bool,
+    summary: impl Fn(&str) -> Result<String>,
+) -> Result<Option<String>> {
+    let ask = ask && !ctx.global.yes && std::io::stdin().is_terminal();
+    let mut current = template.to_string();
+    loop {
+        let text = edit_in_editor(editor, &current)?;
+        if text == template {
+            nothing_queued(ctx, "unchanged");
+            return Ok(None);
+        }
+        if !ask {
+            return Ok(Some(text));
+        }
+        eprint!("send {}? [y]es, [e]dit, [N]o: ", summary(&text)?);
+        let _ = std::io::stderr().flush();
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        match answer.trim().to_ascii_lowercase().as_str() {
+            "y" | "yes" => return Ok(Some(text)),
+            "e" | "edit" => current = text,
+            _ => {
+                nothing_queued(ctx, "not sent");
+                return Ok(None);
+            }
+        }
+    }
 }
 
 /// Opens `$EDITOR` on a temporary file and returns what came back.
