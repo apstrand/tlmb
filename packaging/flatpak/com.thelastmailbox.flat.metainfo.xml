@@ -34,6 +34,16 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.1.26" date="2026-12-13">
+      <description>
+        <p>Triage keeps its place: after w or d the rows stay where they are,
+        with the cursor on the next message for w and on the same row for d,
+        instead of the list re-sorting under it. The terminal editor asks
+        before sending, and sends nothing if the message was left unchanged.
+        A locally built Flatpak can install the latest release in its place
+        from Check for updates.</p>
+      </description>
+    </release>
     <release version="0.1.25" date="2026-11-09">
       <description>
         <p>Adds an activity log behind the button at the left of the status
