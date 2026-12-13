@@ -203,6 +203,22 @@ mod tests {
         );
     }
 
+    /// A reload of the same list keeps the rows where they are on screen, so
+    /// `w` and `d` do not re-sort the list under the cursor. Driven end to
+    /// end by `tests/e2e/guest/tests/web_triage.py`.
+    #[test]
+    fn a_reload_keeps_the_rows_in_their_order() {
+        let js = super::SCRIPT;
+        assert!(
+            js.contains("function keepOrder(shown, fresh)"),
+            "the listing has nothing that keeps the rows in place"
+        );
+        assert!(
+            js.contains("state.messages = same ? keepOrder(state.messages, fresh) : fresh;"),
+            "a reload takes the store's order over the one on screen"
+        );
+    }
+
     /// A filter narrows what is on screen. An empty search box is showing the
     /// inbox — the core's answer to the empty query — so appending `is:unread`
     /// to nothing searched the whole store instead, and a mailbox whose unread

@@ -42,7 +42,7 @@ rm -rf "$MAILBOX_STATE_DIR"
 mkdir -p "$MAILBOX_STATE_DIR"
 
 case "$scenario" in
-inbox | html-images | attachments | thread)
+inbox | html-images | attachments | thread | triage)
   manifest="$SCEN/${scenario}.toml"
   [[ -f $manifest ]] || { echo "no fixture $manifest" >&2; exit 1; }
   mailbox debug fixture load "$manifest"
@@ -95,7 +95,7 @@ imap)
   mailbox sync --once --yes || mailbox sync --once
   ;;
 *)
-  echo "unknown scenario: $scenario (inbox|html-images|attachments|thread|large|paging|imap)" >&2
+  echo "unknown scenario: $scenario (inbox|html-images|attachments|thread|triage|large|paging|imap)" >&2
   exit 1
   ;;
 esac

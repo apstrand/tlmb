@@ -1,0 +1,141 @@
+# Triage: `w` and `d` down an unread-first list. "Triage 01" is the newest;
+# 04 and 07 are already read, so the default listing (unread first) is not
+# date order — which is what made the cursor jump when the list re-sorted.
+
+[[folder]]
+path = "INBOX"
+special_use = "inbox"
+
+[[folder]]
+path = "Archive"
+special_use = "archive"
+
+[[folder]]
+path = "Trash"
+special_use = "trash"
+
+[[folder]]
+path = "Junk"
+special_use = "junk"
+
+[[message]]
+name = "t01"
+folder = "INBOX"
+from = "Pat <pat@example.com>"
+to = ["peter@example.com"]
+subject = "Triage 01"
+date = "2026-08-28T11:00:00Z"
+message_id = "<t01@example.com>"
+body = "Message 1.\n"
+
+[[message]]
+name = "t02"
+folder = "INBOX"
+from = "Pat <pat@example.com>"
+to = ["peter@example.com"]
+subject = "Triage 02"
+date = "2026-08-28T10:00:00Z"
+message_id = "<t02@example.com>"
+body = "Message 2.\n"
+
+[[message]]
+name = "t03"
+folder = "INBOX"
+from = "Pat <pat@example.com>"
+to = ["peter@example.com"]
+subject = "Triage 03"
+date = "2026-08-28T09:00:00Z"
+message_id = "<t03@example.com>"
+body = "Message 3.\n"
+
+[[message]]
+name = "t04"
+folder = "INBOX"
+from = "Pat <pat@example.com>"
+to = ["peter@example.com"]
+subject = "Triage 04"
+date = "2026-08-28T08:00:00Z"
+message_id = "<t04@example.com>"
+flags = ["\\Seen"]
+body = "Message 4.\n"
+
+[[message]]
+name = "t05"
+folder = "INBOX"
+from = "Pat <pat@example.com>"
+to = ["peter@example.com"]
+subject = "Triage 05"
+date = "2026-08-28T07:00:00Z"
+message_id = "<t05@example.com>"
+body = "Message 5.\n"
+
+[[message]]
+name = "t06"
+folder = "INBOX"
+from = "Pat <pat@example.com>"
+to = ["peter@example.com"]
+subject = "Triage 06"
+date = "2026-08-28T06:00:00Z"
+message_id = "<t06@example.com>"
+body = "Message 6.\n"
+
+[[message]]
+name = "t07"
+folder = "INBOX"
+from = "Pat <pat@example.com>"
+to = ["peter@example.com"]
+subject = "Triage 07"
+date = "2026-08-28T05:00:00Z"
+message_id = "<t07@example.com>"
+flags = ["\\Seen"]
+body = "Message 7.\n"
+
+[[message]]
+name = "t08"
+folder = "INBOX"
+from = "Pat <pat@example.com>"
+to = ["peter@example.com"]
+subject = "Triage 08"
+date = "2026-08-28T04:00:00Z"
+message_id = "<t08@example.com>"
+body = "Message 8.\n"
+
+[[message]]
+name = "t09"
+folder = "INBOX"
+from = "Pat <pat@example.com>"
+to = ["peter@example.com"]
+subject = "Triage 09"
+date = "2026-08-28T03:00:00Z"
+message_id = "<t09@example.com>"
+body = "Message 9.\n"
+
+[[message]]
+name = "t10"
+folder = "INBOX"
+from = "Pat <pat@example.com>"
+to = ["peter@example.com"]
+subject = "Triage 10"
+date = "2026-08-28T02:00:00Z"
+message_id = "<t10@example.com>"
+body = "Message 10.\n"
+
+[[message]]
+name = "t11"
+folder = "INBOX"
+from = "Pat <pat@example.com>"
+to = ["peter@example.com"]
+subject = "Triage 11"
+date = "2026-08-28T01:00:00Z"
+message_id = "<t11@example.com>"
+body = "Message 11.\n"
+
+[[message]]
+name = "t12"
+folder = "INBOX"
+from = "Pat <pat@example.com>"
+to = ["peter@example.com"]
+subject = "Triage 12"
+date = "2026-08-28T00:00:00Z"
+message_id = "<t12@example.com>"
+body = "Message 12.\n"

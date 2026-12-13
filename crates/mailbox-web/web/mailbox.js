@@ -37,6 +37,8 @@ const state = {
     /// quickly and the answers can arrive in any order; painting a stale one is
     /// how a search box appears to ignore what was typed.
     listSeq: 0,
+    // The query the rows on screen were listed for; see keepOrder.
+    listedQuery: null,
     openSeq: 0,
     inFlight: 0,
     /// The pending "this has been read" timer, cancelled when the cursor moves.
@@ -202,6 +204,35 @@ function logSyncResult(result) {
 // ---- the listing ----
 
 /**
+ * The fresh listing, in the order the rows on screen already have.
+ *
+ * The default listing is sorted unread first, so asking the store again after
+ * `w` files the message just read below everything still unread and every row
+ * between moves up one. Taken as given, that moved the list under someone
+ * working down it after every key: the row `w` left jumped to the bottom, the
+ * cursor jumped up with the rest, and the next `d` landed on a message nobody
+ * had looked at. So a reload of the same list takes away rows that have gone
+ * and adds rows that are new, each just before the next row the store lists
+ * after it that is already on screen; it never reorders what is there. A
+ * different question — another folder, a search — starts afresh.
+ */
+function keepOrder(shown, fresh) {
+    if (!shown.length) return fresh;
+    const was = new Map(shown.map((message, at) => [message.id, at]));
+    const kept = [];
+    let waiting = [];
+    for (const message of fresh) {
+        waiting.push(message);
+        if (was.has(message.id)) {
+            kept.push([was.get(message.id), waiting]);
+            waiting = [];
+        }
+    }
+    kept.sort((a, b) => a[0] - b[0]);
+    return kept.flatMap(([, run]) => run).concat(waiting);
+}
+
+/**
  * Where the cursor goes after a listing is replaced.
  *
  * On the same message where it is still listed, so a refresh does not move the
@@ -244,7 +275,11 @@ async function reload() {
         const below = previousAt < 0
             ? []
             : state.messages.slice(previousAt + 1).map((message) => message.id);
-        state.messages = (listing.messages ?? []).filter((message) => !pendingMoves.has(message.id));
+        const fresh = (listing.messages ?? []).filter((message) => !pendingMoves.has(message.id));
+        // A different question is a different list, in the store's order.
+        const same = state.listedQuery === state.query;
+        state.listedQuery = state.query;
+        state.messages = same ? keepOrder(state.messages, fresh) : fresh;
         state.partial = Boolean(listing.partial);
         el("list-coverage").hidden = !(state.partial || state.unloadedFolders);
         drawList();
@@ -903,9 +938,13 @@ async function moveTo(id, folder) {
     const request = post("/api/move", { ids: [id], folder,
         account: message?.account, source_folder: message?.folder,
         unread: message ? !message.flags.includes("seen") : false });
-    const alreadyTrashed = message && state.folderRecords.some((record) =>
-        record.account === message.account && record.path === message.folder && record.special_use === "trash");
-    if (hostedBackend && message && folder === "trash" && !alreadyTrashed) {
+    // Trash and junk are never in the list they were filed from, so the row
+    // goes now rather than when the server answers: until then a second `d`
+    // would act on the message the first one already took, not on the one
+    // the cursor has moved on to.
+    const alreadyThere = message && state.folderRecords.some((record) =>
+        record.account === message.account && record.path === message.folder && record.special_use === folder);
+    if (message && (folder === "trash" || folder === "junk") && !alreadyThere) {
         pendingMoves.add(id);
         clearTimeout(state.readTimer);
         state.openSeq += 1;

@@ -79,6 +79,59 @@ fn reading_one_message_and_filing_the_next_skips_nothing() {
     );
 }
 
+/// A reload does not re-sort the rows on screen.
+///
+/// The store answers unread first, so after `w` and a reload the message just
+/// read comes back at the bottom. Taking that order as given moved every row
+/// under the cursor; the rows on screen keep their places instead, with the
+/// ones that have gone taken out and the cursor on the row it was on.
+#[test]
+fn a_reload_keeps_the_rows_where_they_were() {
+    let mut app = App::new();
+    app.messages = (1..=5)
+        .rev()
+        .map(|i| message(&format!("id{i}"), &format!("Unread {i}"), false))
+        .collect();
+
+    app.handle(Action::MarkRead);
+    // `d` on "Unread 4"; the store files "Unread 5", now read, last.
+    app.show_listing(vec![
+        message("id3", "Unread 3", false),
+        message("id2", "Unread 2", false),
+        message("id1", "Unread 1", false),
+        message("id5", "Unread 5", true),
+    ]);
+
+    let order: Vec<&str> = app.messages.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(order, ["id5", "id3", "id2", "id1"], "no row should have moved");
+    assert_eq!(app.selected, 1, "the cursor should stay on the row `d` emptied");
+    assert_eq!(app.current_id().as_deref(), Some("id3"));
+    assert!(app.messages[0].flags.iter().any(|f| f == "seen"),
+        "a kept row should still take the store's newer copy");
+}
+
+/// New mail goes in where the store puts it among the rows already there.
+#[test]
+fn a_reload_puts_new_mail_beside_its_neighbours() {
+    let shown = vec![
+        message("a", "A", true),
+        message("b", "B", false),
+        message("c", "C", false),
+    ];
+    let fresh = vec![
+        message("new", "New", false),
+        message("b", "B", false),
+        message("c", "C", false),
+        message("a", "A", true),
+        message("tail", "Tail", true),
+    ];
+    let order: Vec<String> = mailbox_tui::app::keep_order(&shown, fresh)
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(order, ["a", "new", "b", "c", "tail"]);
+}
+
 // ---- movement ----
 
 #[test]

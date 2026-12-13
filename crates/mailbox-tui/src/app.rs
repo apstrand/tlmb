@@ -265,6 +265,9 @@ pub struct App {
     pub prompt: Option<Prompt>,
     /// The query the list is filtered by. Empty means the default listing.
     pub query: String,
+    /// The query the rows on screen were listed for. While it is still the
+    /// query, a reload keeps their order; see [`App::show_listing`].
+    listed_query: Option<String>,
     pub status: String,
     /// True while a worker is syncing — shown, never waited on.
     pub syncing: bool,
@@ -328,6 +331,7 @@ impl App {
             body_scroll: 0,
             prompt: None,
             query: String::new(),
+            listed_query: None,
             status: String::new(),
             syncing: false,
             undo: Vec::new(),
@@ -506,6 +510,12 @@ impl App {
             workspace.search(&self.query, &opts)?
         };
 
+        // A different question is a different list: it starts in the order
+        // the store gives it, not the order the last one had come to.
+        if self.listed_query.as_deref() != Some(self.query.as_str()) {
+            self.messages.clear();
+            self.listed_query = Some(self.query.clone());
+        }
         self.show_listing(list.messages);
         self.dirty = false;
         Ok(())
@@ -513,16 +523,22 @@ impl App {
 
     /// Puts a freshly read listing on screen without losing the reader's place.
     ///
-    /// The cursor stays on the same message where that message is still listed,
-    /// so a reload after a sync does not move the selection out from under
-    /// someone. Where it is gone — deleted, archived, filed — the place is the
-    /// next message that was *below* it, by name.
+    /// The rows already on screen keep their order. The default listing is
+    /// sorted unread first, so a store that is asked again after `w` files the
+    /// message just read below everything still unread, and every row between
+    /// moves up one. Taken as given, that moved the list under someone working
+    /// down it after every key: the row `w` left jumped to the bottom, the
+    /// cursor jumped up with the rest, and the next `d` landed on a message
+    /// that had not been looked at. So a reload only takes away rows that have
+    /// gone and adds rows that are new, each beside the neighbour the store
+    /// put it next to; it never reorders what was already there. Asking a
+    /// different question — another folder, a search — starts afresh in the
+    /// store's order (see [`App::reload`]).
     ///
-    /// By name, because an index is not a place. The default listing is sorted
-    /// unread first, and `w` marks a message read without reloading, so the
-    /// next listing files it below the mail still unread and everything after
-    /// it moves up a row. Landing on the old index then skips whatever moved
-    /// into it — one message lost for every `w` followed by a triage key.
+    /// The cursor stays on the same message where that message is still
+    /// listed. Where it is gone — deleted, archived, filed — the place is the
+    /// next message that was *below* it, by name: the row it was on, now
+    /// holding what was under it.
     pub fn show_listing(&mut self, messages: Vec<MessageSummary>) {
         let previous = self.current_id();
         let below: Vec<String> = self
@@ -531,7 +547,7 @@ impl App {
             .skip(self.selected.saturating_add(1))
             .map(|m| m.id.clone())
             .collect();
-        self.messages = messages;
+        self.messages = keep_order(&self.messages, messages);
         let position = |id: &String| self.messages.iter().position(|m| m.id == *id);
         self.selected = previous
             .as_ref()
@@ -1147,6 +1163,39 @@ impl App {
             _ => self.current_id(),
         }
     }
+}
+
+/// `fresh`, in the order `shown` already has where the two share a message.
+///
+/// A message only in `fresh` goes in just before the next message that `fresh`
+/// lists after it and `shown` already has, which is where the store would put
+/// it among them; with none after it, it goes at the end. A message only in
+/// `shown` has gone, and goes.
+pub fn keep_order(shown: &[MessageSummary], fresh: Vec<MessageSummary>) -> Vec<MessageSummary> {
+    if shown.is_empty() {
+        return fresh;
+    }
+    let was: std::collections::HashMap<&str, usize> = shown
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (m.id.as_str(), i))
+        .collect();
+    let mut kept: Vec<(usize, Vec<MessageSummary>)> = Vec::new();
+    let mut waiting: Vec<MessageSummary> = Vec::new();
+    for message in fresh {
+        match was.get(message.id.as_str()) {
+            Some(&at) => {
+                waiting.push(message);
+                kept.push((at, std::mem::take(&mut waiting)));
+            }
+            None => waiting.push(message),
+        }
+    }
+    kept.sort_by_key(|(at, _)| *at);
+    kept.into_iter()
+        .flat_map(|(_, run)| run)
+        .chain(waiting)
+        .collect()
 }
 
 impl Default for App {

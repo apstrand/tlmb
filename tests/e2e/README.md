@@ -100,7 +100,7 @@ dumps, guest logs under `logs/`, and — from `check`, or `run --video` — an
 | `provision` | Wait for SSH, bootstrap Dovecot / nftables / Sway |
 | `isolate` | Nic onto `mailbox-e2e` (no WAN). VM must be off |
 | `sync` | rsync the checkout and copy `target/{release,debug}/mailbox` |
-| `seed NAME` | `inbox`, `html-images`, `attachments`, `thread`, `large`, `imap` |
+| `seed NAME` | `inbox`, `html-images`, `attachments`, `thread`, `triage`, `large`, `imap` |
 | `run UI [NAME]` | `tui`, `web`, `gui`, `folders`, `guide`, `compose`, `isolation`, or `all` |
 | `check UI [NAME]` | The lot in one line: start, sync, record, run, collect |
 | `--video` / `--no-video` | On `run` or `check`: record the compositor, or do not |
@@ -127,6 +127,7 @@ headless Sway. Nothing from `run all` appears on that login screen. After
 | `html-images` | Remote `<img>` and mixed-text links (§9) |
 | `attachments` | A PDF-shaped part and a JPEG-shaped part |
 | `thread` | A four-message conversation |
+| `triage` | Twelve numbered messages, two already read, so unread-first is not date order |
 | `large` | `debug generate` — default 3000 messages |
 | `imap` | Same as inbox, but APPENDed to Dovecot and synced |
 | `compose` | `mailbox send` into the loopback SMTP sink |
@@ -156,6 +157,12 @@ screenshot cannot show:
   hover, and the count follows a message being read and marked unread again;
 - on a phone-shaped viewport the panes are a stack — folders → list → reader —
   that the back arrow walks up, which is how the folder list is reached at all.
+
+`tui-triage` and `web-triage` press `w` and `d` down the `triage` scenario —
+one key at a time and in bursts — and after each step compare the rows and the
+cursor's row with a model (`guest/tests/triage_model.py`): nothing moves but
+the row acted on, `w` lands on the next row and `d` on the same one, and a sync
+does not re-sort the list either.
 
 `guide` drives and photographs every state used by `docs/USER-GUIDE.md`:
 first-run setup, reading, folders, compose, and shortcut help. It also executes
