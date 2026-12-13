@@ -33,6 +33,13 @@ pub enum Status {
     Ready,
     /// The last attempt failed. Installing again is allowed.
     Failed { message: String },
+    /// This is a local build, and the published release can replace it.
+    ///
+    /// Not an update: the release may well be older than what is running,
+    /// and the portal will not install it, since it only ever updates from
+    /// the remote this build came from. `subject` is the release's commit
+    /// subject ("tlmb 0.1.25 (a54d9db)"), when the repository said.
+    Release { subject: Option<String> },
 }
 
 /// One `Progress` signal from the portal's update monitor.
@@ -68,6 +75,9 @@ struct Commits {
 pub struct Tracker {
     status: Status,
     commits: Option<Commits>,
+    /// The last thing offered was the release, so "Try again" after a failed
+    /// switch switches again rather than asking the portal.
+    release: bool,
 }
 
 impl Tracker {
@@ -75,6 +85,7 @@ impl Tracker {
         Tracker {
             status: Status::Unsupported,
             commits: None,
+            release: false,
         }
     }
 
@@ -83,6 +94,7 @@ impl Tracker {
         Tracker {
             status: Status::Current,
             commits: None,
+            release: false,
         }
     }
 
@@ -196,6 +208,27 @@ impl Tracker {
         self.status = Status::Ready;
     }
 
+    /// A local build was checked against the published release.
+    ///
+    /// `None` when the release is the very build running, which is "current"
+    /// like any other up-to-date build.
+    pub fn release_offered(&mut self, subject: Option<Option<String>>) {
+        if matches!(self.status, Status::Installing { .. } | Status::Ready) {
+            return;
+        }
+        self.release = subject.is_some();
+        self.status = match subject {
+            Some(subject) => Status::Release { subject },
+            None => Status::Current,
+        };
+    }
+
+    /// Whether installing now means switching to the release, not updating.
+    pub fn wants_release(&self) -> bool {
+        self.release
+            && matches!(self.status, Status::Release { .. } | Status::Failed { .. })
+    }
+
     /// What the Flatpak repository's summary said its build is, against the
     /// build this process runs.
     ///
@@ -205,6 +238,7 @@ impl Tracker {
         if matches!(self.status, Status::Installing { .. } | Status::Ready) {
             return;
         }
+        self.release = false;
         self.status = if remote != running {
             Status::Available
         } else {
@@ -233,8 +267,18 @@ pub mod repo {
     /// `packaging/flatpak/build.sh`. A local build has none the sandbox can
     /// read (it is a `file://` path on the host), so it gets no manual check.
     pub fn url() -> Option<&'static str> {
-        option_env!("MAILBOX_FLATPAK_REPO")
-            .map(|u| u.trim_end_matches('/'))
+        https(option_env!("MAILBOX_FLATPAK_REPO"))
+    }
+
+    /// The repository releases are published to, compiled into every build
+    /// `build.sh` makes — local ones too, which is how a local build knows
+    /// what it would be switching to.
+    pub fn release_url() -> Option<&'static str> {
+        https(option_env!("MAILBOX_FLATPAK_RELEASE_REPO"))
+    }
+
+    fn https(url: Option<&'static str>) -> Option<&'static str> {
+        url.map(|u| u.trim_end_matches('/'))
             .filter(|u| u.starts_with("https://"))
     }
 
@@ -289,17 +333,29 @@ pub mod repo {
         })
     }
 
-    /// Fetches the summary and says which commit the repository offers.
+    /// The subject line of an OSTree commit object.
     ///
-    /// Blocking: run it off the main loop. A session of its own, made and
-    /// used on this thread, which is how libsoup allows a sync request.
-    pub fn fetch(url: &str, ref_: &str) -> Result<String, String> {
+    /// A commit is `(a{sv}aya(say)sstayay)`: metadata, parent, related
+    /// commits, then the subject.
+    pub fn commit_subject(commit: &[u8]) -> Option<String> {
+        let ty = VariantTy::new("(a{sv}aya(say)sstayay)").ok()?;
+        let commit = Variant::from_data_with_type(commit, ty);
+        if !commit.is_normal_form() {
+            return None;
+        }
+        let subject = commit.child_value(3).str()?.trim().to_string();
+        (!subject.is_empty()).then_some(subject)
+    }
+
+    /// One GET, as bytes. Blocking: run it off the main loop. A session of
+    /// its own, made and used on this thread, which is how libsoup allows a
+    /// sync request.
+    fn get(url: &str) -> Result<glib::Bytes, String> {
         use soup::prelude::*;
         let session = soup::Session::new();
         session.set_timeout(20);
         session.set_user_agent(concat!("mailbox/", env!("CARGO_PKG_VERSION")));
-        let message =
-            soup::Message::new("GET", &format!("{url}/summary")).map_err(|e| e.to_string())?;
+        let message = soup::Message::new("GET", url).map_err(|e| e.to_string())?;
         let body = session
             .send_and_read(&message, gio::Cancellable::NONE)
             .map_err(|e| e.message().to_string())?;
@@ -310,8 +366,88 @@ pub mod repo {
                 message.status().into_glib()
             ));
         }
+        Ok(body)
+    }
+
+    /// Fetches the summary and says which commit the repository offers.
+    pub fn fetch(url: &str, ref_: &str) -> Result<String, String> {
+        let body = get(&format!("{url}/summary"))?;
         summary_commit(&body, ref_)
             .ok_or_else(|| "the update server does not list this app".to_string())
+    }
+
+    /// What the repository calls `commit` — "tlmb 0.1.25 (a54d9db)". Only
+    /// ever a label, so any failure is simply no label.
+    pub fn fetch_subject(url: &str, commit: &str) -> Option<String> {
+        if commit.len() != 64 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let body = get(&format!("{url}/objects/{}/{}.commit", &commit[..2], &commit[2..])).ok()?;
+        commit_subject(&body)
+    }
+
+    /// The remote releases are installed from, as the `.flatpakref` names it.
+    const RELEASE_REMOTE: &str = "tlmb";
+
+    /// The commands that replace this installation with the published one.
+    ///
+    /// First the release repository as a remote, from its `.flatpakrepo`,
+    /// which carries the signing key, so the release is verified as any
+    /// install from it would be; `--if-not-exists` leaves one already added
+    /// alone. Then the app from it, by remote name: `--reinstall` takes this
+    /// build out and puts the release in, and the data under `~/.var/app`
+    /// stays. Not from the `.flatpakref` — flatpak ignores `--reinstall` for
+    /// those, and refuses with "is already installed".
+    ///
+    /// `ref_` is the running build's, `app/<id>/<arch>/<branch>`.
+    pub fn switch_commands(release_url: &str, ref_: &str) -> Vec<Vec<String>> {
+        let site = release_url.strip_suffix("/repo").unwrap_or(release_url);
+        let mut parts = ref_.split('/').skip(1);
+        let (id, branch) = (parts.next().unwrap_or(""), parts.nth(1).unwrap_or("stable"));
+        let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        vec![
+            words(&[
+                "flatpak", "remote-add", "--user", "--if-not-exists", RELEASE_REMOTE,
+                &format!("{site}/tlmb.flatpakrepo"),
+            ]),
+            words(&[
+                "flatpak", "install", "--user", "--reinstall", "--noninteractive",
+                RELEASE_REMOTE, &format!("{id}//{branch}"),
+            ]),
+        ]
+    }
+
+    /// Runs [`switch_commands`] on the host, in order, stopping at a failure.
+    ///
+    /// The sandbox cannot install anything itself, and the portal only
+    /// updates from the remote this build came from. Running `flatpak` on the
+    /// host needs `--talk-name=org.freedesktop.Flatpak`, which only a local
+    /// build is given (`build.sh --install`); without it this fails, and says
+    /// what to run instead.
+    pub fn switch_to_release(release_url: &str, ref_: &str) -> Result<(), String> {
+        let commands = switch_commands(release_url, ref_);
+        let by_hand = commands
+            .iter()
+            .map(|c| c.join(" "))
+            .collect::<Vec<_>>()
+            .join(" && ");
+        for command in &commands {
+            let output = std::process::Command::new("flatpak-spawn")
+                .arg("--host")
+                .args(command)
+                .output()
+                .map_err(|e| format!("could not run flatpak-spawn: {e}"))?;
+            if !output.status.success() {
+                let said = String::from_utf8_lossy(&output.stderr);
+                let said = said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+                return Err(format!(
+                    "{}{}to switch by hand, run: {by_hand}",
+                    said,
+                    if said.is_empty() { "" } else { " — " },
+                ));
+            }
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -361,6 +497,43 @@ pub mod repo {
                 None
             );
             assert_eq!(summary_commit(b"", "app/x/x86_64/stable"), None);
+        }
+
+        #[test]
+        fn a_commit_object_names_its_subject() {
+            let empty = glib::VariantDict::new(None).end();
+            let bytes = Variant::tuple_from_iter([
+                empty,
+                Variant::array_from_fixed_array(&[0u8; 0]),
+                Variant::array_from_iter_with_type(VariantTy::new("(say)").unwrap(), std::iter::empty::<Variant>()),
+                "tlmb 0.1.25 (a54d9db)".to_variant(),
+                "".to_variant(),
+                0u64.to_variant(),
+                Variant::array_from_fixed_array(&[0u8; 32]),
+                Variant::array_from_fixed_array(&[0u8; 32]),
+            ])
+            .data()
+            .to_vec();
+            assert_eq!(commit_subject(&bytes).as_deref(), Some("tlmb 0.1.25 (a54d9db)"));
+            assert_eq!(commit_subject(b"not a commit"), None);
+        }
+
+        #[test]
+        fn switching_reinstalls_from_the_release_remote_by_name() {
+            let commands: Vec<String> = switch_commands(
+                "https://example.org/repo",
+                "app/com.example.App/x86_64/stable",
+            )
+            .iter()
+            .map(|c| c.join(" "))
+            .collect();
+            assert_eq!(
+                commands,
+                [
+                    "flatpak remote-add --user --if-not-exists tlmb https://example.org/tlmb.flatpakrepo",
+                    "flatpak install --user --reinstall --noninteractive tlmb com.example.App//stable",
+                ]
+            );
         }
 
         #[test]
@@ -940,7 +1113,29 @@ mod tests {
     }
 
     #[test]
+    fn a_local_build_is_offered_the_release_until_something_else_is_found() {
+        let mut t = Tracker::watching();
+        t.release_offered(Some(Some("tlmb 0.1.25".into())));
+        assert_eq!(t.status(), &Status::Release { subject: Some("tlmb 0.1.25".into()) });
+        assert!(t.wants_release());
+        t.failed("no host access");
+        assert!(t.wants_release(), "trying again should switch again");
+        t.installing();
+        t.release_offered(Some(None));
+        assert_eq!(t.status(), &Status::Installing { percent: 0 }, "a check does not interrupt");
+        t.installed();
+        assert!(!t.wants_release());
+
+        let mut t = Tracker::watching();
+        t.release_offered(None);
+        assert_eq!(t.status(), &Status::Current, "running the release is current");
+        assert!(!t.wants_release());
+    }
+
+    #[test]
     fn the_page_gets_a_tagged_shape() {
+        let json = serde_json::to_string(&Status::Release { subject: None }).unwrap();
+        assert_eq!(json, r#"{"state":"release","subject":null}"#);
         let json = serde_json::to_string(&Status::Installing { percent: 40 }).unwrap();
         assert_eq!(json, r#"{"state":"installing","percent":40}"#);
         let json = serde_json::to_string(&Status::Unsupported).unwrap();

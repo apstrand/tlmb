@@ -2724,6 +2724,12 @@ function drawAboutUpdate(status) {
     if (status.state === "available") {
         check.textContent = "Install update";
         note.textContent = "A new version is available.";
+    } else if (status.state === "release") {
+        // A local build: nothing is newer where it came from, but the
+        // published release can take its place — which may be older.
+        check.textContent = "Install latest release";
+        note.textContent = "This is a local build. The latest release is " +
+            `${status.subject ?? "on offer"}; installing it replaces this build.`;
     } else if (status.state === "ready") {
         check.textContent = "Restart";
         note.textContent = "The new version is installed.";
@@ -2741,7 +2747,7 @@ function drawAboutUpdate(status) {
 
 async function aboutCheck() {
     const state = el("about-check").dataset.state;
-    if (state === "available" || state === "ready" || state === "failed") {
+    if (["available", "release", "ready", "failed"].includes(state)) {
         await updateAction();
         return;
     }
@@ -2800,6 +2806,7 @@ function logUpdate(status) {
         unsupported: "updates: this build does not update itself",
         current: "updates: this is the newest version",
         available: "updates: a new version is available",
+        release: "updates: a local build; the latest release can replace it",
         ready: "updates: the new version is installed, restart to use it",
         failed: `updates: failed — ${status.message}`,
     }[status.state];

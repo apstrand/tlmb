@@ -4,6 +4,9 @@
 #   packaging/flatpak/build.sh [--install | --run]
 #       Build into a local, unsigned repository (.build/local-repo) and, with
 #       --install, install from it for this user; --run also opens it.
+#       A local build may run `flatpak` on the host, for the about box's
+#       "Install latest release", which puts the published release in its
+#       place; a release build never can.
 #
 #   packaging/flatpak/build.sh --release [--dry-run]
 #       Build the release for the version in Cargo.toml and publish it:
@@ -101,6 +104,7 @@ fi
 # its socket in that sandbox's private /run, cannot be stopped from outside,
 # and keeps the sandbox — and anything reading this script's output — alive.
 stop_agent() {
+    rm -f "$here/.$app_id.local.yml"
     [[ -n $homedir ]] || return 0
     gpgconf "${gpg_home_args[@]}" --kill gpg-agent 2>/dev/null || true
 }
@@ -179,7 +183,24 @@ git_out() { (cd "$root" && git "$@" 2>/dev/null) || true; }
     # release has one the sandbox can reach; a local repository is a path on
     # the host, and that build leaves the checking to the portal.
     printf "MAILBOX_FLATPAK_REPO='%s'\n" "$([[ $release == 1 ]] && echo "$url" || true)"
+    # Where releases are, in every build: a local one offers to put the
+    # latest release in its own place ("Install latest release").
+    printf "MAILBOX_FLATPAK_RELEASE_REPO='%s'\n" "$url"
 } >"$work/build.env"
+
+# A local build may run `flatpak` on the host, which is how its "Install
+# latest release" replaces it: the portal only updates from the remote an app
+# came from, and the release is another one. That is a way out of the sandbox,
+# so a release never has it — and installing the release takes it away again.
+# The manifest is written beside the real one because its paths are relative.
+manifest="$here/$app_id.yml"
+if [[ $release == 0 ]]; then
+    manifest="$here/.$app_id.local.yml"
+    sed 's|^finish-args:$|finish-args:\n  - --talk-name=org.freedesktop.Flatpak|' \
+        "$here/$app_id.yml" >"$manifest"
+    grep -q -- "--talk-name=org.freedesktop.Flatpak" "$manifest" \
+        || fail "could not add the host permission to the local manifest"
+fi
 
 # ---- the repository this build goes into ----
 
@@ -217,7 +238,7 @@ echo "building $app_id $version ($revision)"
     --repo="$repo" \
     --subject="tlmb $version ($revision)" \
     "$work/app" \
-    "$here/$app_id.yml"
+    "$manifest"
 
 if [[ ${#gpg_args[@]} -gt 0 ]]; then
     flatpak build-sign "${gpg_args[@]}" "$repo" "$app_id" "$branch"

@@ -284,6 +284,16 @@ fn update_status(updates: tauri::State<'_, Updates>) -> update::Status {
 #[tauri::command]
 fn update_install(app: AppHandle, updates: tauri::State<'_, Updates>) {
     #[cfg(target_os = "linux")]
+    if updates
+        .tracker
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .wants_release()
+    {
+        tauri::async_runtime::spawn(switch_to_release(app, updates.tracker.clone()));
+        return;
+    }
+    #[cfg(target_os = "linux")]
     if let Some(portal) = &updates.portal {
         portal.install(move || push_update_status(&app));
     }
@@ -333,11 +343,19 @@ async fn update_check(app: AppHandle) {
 async fn check_repo(app: AppHandle, tracker: Arc<Mutex<update::Tracker>>, asked: bool) {
     use activity::{log, short, Level};
     let Some(url) = update::repo::url() else {
-        log(
-            &app,
-            Level::Info,
-            "update check skipped: this build has no repository to ask (a local build)",
-        );
+        // A local build: nothing newer can come from where it came from
+        // without another local build, but the published release can
+        // replace it. Only when asked — offering a downgrade every time the
+        // window opens would be a nag, not an update.
+        if asked {
+            check_release(app, tracker).await;
+        } else {
+            log(
+                &app,
+                Level::Info,
+                "update check skipped: a local build updates from the next local build",
+            );
+        }
         return;
     };
     let Some(running) = update::repo::running() else {
@@ -386,6 +404,94 @@ async fn check_repo(app: AppHandle, tracker: Arc<Mutex<update::Tracker>>, asked:
             // status bar; offline when someone pressed the button is.
             Err(e) if asked && matches!(t.status(), update::Status::Current) => t.failed(e),
             Err(_) => {}
+        }
+    }
+    push_update_status(&app);
+}
+
+/// For a local build: says what the published release is, so the about box
+/// can offer to install it in this build's place.
+#[cfg(target_os = "linux")]
+async fn check_release(app: AppHandle, tracker: Arc<Mutex<update::Tracker>>) {
+    use activity::{log, short, Level};
+    let (Some(url), Some(running)) = (update::repo::release_url(), update::repo::running()) else {
+        log(
+            &app,
+            Level::Info,
+            "update check skipped: this local build does not know where releases are published",
+        );
+        return;
+    };
+    log(
+        &app,
+        Level::Info,
+        format!("checking for the latest release: {url} for {}", running.ref_),
+    );
+    let ref_ = running.ref_.clone();
+    let found = tauri::async_runtime::spawn_blocking(move || {
+        let commit = update::repo::fetch(url, &ref_)?;
+        let subject = update::repo::fetch_subject(url, &commit);
+        Ok::<_, String>((commit, subject))
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+    {
+        let mut t = tracker.lock().unwrap_or_else(|e| e.into_inner());
+        match found {
+            Ok((commit, _)) if commit == running.commit => {
+                log(&app, Level::Info, "update check: this is the latest release");
+                t.release_offered(None);
+            }
+            Ok((commit, subject)) => {
+                log(
+                    &app,
+                    Level::Info,
+                    format!(
+                        "update check: a local build; the latest release is {}",
+                        subject.clone().unwrap_or_else(|| short(&commit).to_string())
+                    ),
+                );
+                t.release_offered(Some(subject));
+            }
+            Err(e) => {
+                log(&app, Level::Error, format!("update check failed: {e}"));
+                t.failed(e);
+            }
+        }
+    }
+    push_update_status(&app);
+}
+
+/// Replaces this local build with the published release, on the host.
+#[cfg(target_os = "linux")]
+async fn switch_to_release(app: AppHandle, tracker: Arc<Mutex<update::Tracker>>) {
+    use activity::{log, Level};
+    let (Some(url), Some(running)) = (update::repo::release_url(), update::repo::running()) else {
+        return;
+    };
+    let set = |edit: &dyn Fn(&mut update::Tracker)| {
+        edit(&mut tracker.lock().unwrap_or_else(|e| e.into_inner()));
+    };
+    set(&|t| t.installing());
+    push_update_status(&app);
+    for command in update::repo::switch_commands(url, &running.ref_) {
+        log(&app, Level::Info, format!("installing the latest release: {}", command.join(" ")));
+    }
+    let ref_ = running.ref_;
+    let done =
+        tauri::async_runtime::spawn_blocking(move || update::repo::switch_to_release(url, &ref_))
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r);
+    match done {
+        Ok(()) => {
+            log(&app, Level::Info, "the latest release is installed; restart to use it");
+            set(&|t| t.installed());
+        }
+        Err(e) => {
+            log(&app, Level::Error, format!("installing the latest release failed: {e}"));
+            set(&|t| t.failed(e.clone()));
         }
     }
     push_update_status(&app);
