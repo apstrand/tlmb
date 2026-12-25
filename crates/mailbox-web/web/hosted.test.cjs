@@ -310,6 +310,18 @@ test("deleting updates cached server folder counts until the next refresh", asyn
     assert.equal(c.settings().remoteFolders.work[1].total, 51);
 });
 
+test("deleting several messages counts each of them", async () => {
+    const c = client("wss://relay.example/", undefined, { accounts, remoteFolders: { work: [
+        { path: "INBOX", total: 5000, unread: 100 },
+        { path: "Deleted Items", special_use: "trash", total: 50, unread: 0 },
+    ] } });
+    await c.api("/api/move", { method: "POST", body: JSON.stringify({
+        ids: ["a", "b", "c"], folder: "trash", account: "work", source_folder: "INBOX", unread: 2,
+    }) });
+    const [inbox, trash] = c.settings().remoteFolders.work;
+    assert.deepEqual([inbox.total, inbox.unread, trash.total, trash.unread], [4997, 98, 53, 2]);
+});
+
 test("opening a header-only message fetches its body through the owning account", async () => {
     let fetched = false;
     const c = client("wss://relay.example/", undefined, { accounts,

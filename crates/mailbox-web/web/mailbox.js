@@ -33,6 +33,11 @@ const state = {
     unloadedFolders: false,
     folderRecords: [],
     selected: null,
+    /// The ids picked out together, when there is more than one: empty, or at
+    /// least two with the cursor among them. See "picking out several".
+    marked: new Set(),
+    /// The message a shift-range is measured from.
+    anchor: null,
     /// The listing request whose answer is still wanted. Type three characters
     /// quickly and the answers can arrive in any order; painting a stale one is
     /// how a search box appears to ignore what was typed.
@@ -280,20 +285,63 @@ async function reload() {
         const same = state.listedQuery === state.query;
         state.listedQuery = state.query;
         state.messages = same ? keepOrder(state.messages, fresh) : fresh;
+        if (!same) state.marked.clear();
         state.partial = Boolean(listing.partial);
         el("list-coverage").hidden = !(state.partial || state.unloadedFolders);
-        drawList();
+        drawList({ slide: same });
 
         if (state.messages.length) {
             select(landingSpot(state.messages, previous, below, previousAt),
-                   { pane: false, cachedOnly: true });
-        } else clearReader();
+                   { pane: false, cachedOnly: true, keep: true });
+        } else {
+            state.marked.clear();
+            clearReader();
+        }
     } catch (e) {
         if (seq === state.listSeq) fail(e);
     }
 }
 
-function drawList() {
+/** Where each row was before a redraw, until the next frame has used it. */
+let slideFrom = null;
+
+/**
+ * Slides the rows from where they were to where a redraw has put them.
+ *
+ * The list is already in its final state when this runs; only the painting
+ * lags. So a second `d` during the slide acts on the right message, and a
+ * redraw during it carries on from where the rows had got to. It waits for the
+ * frame because `select` scrolls the cursor into view after the redraw, and a
+ * row displaced by an animation would be scrolled to in the wrong place.
+ */
+function slideRows() {
+    if (slideFrom || document.hidden
+        || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    slideFrom = new Map([...listEl.children].map((row) =>
+        [row.dataset.id, row.getBoundingClientRect().top]));
+    requestAnimationFrame(() => {
+        const from = slideFrom;
+        slideFrom = null;
+        if (!from) return;
+        const height = window.innerHeight;
+        const onScreen = (top) => top > -100 && top < height;
+        // Measured together before anything moves, so it is one layout.
+        const moves = [...listEl.children]
+            .map((row) => [row, from.get(row.dataset.id), row.getBoundingClientRect().top])
+            .filter(([, was, now]) => was !== undefined && Math.abs(was - now) >= 1
+                && (onScreen(was) || onScreen(now)));
+        for (const [row, was, now] of moves) {
+            const by = Math.max(-height, Math.min(height, was - now));
+            row.animate([{ transform: `translateY(${by}px)` }, { transform: "none" }],
+                { duration: 180, easing: "ease-out" });
+        }
+    });
+}
+
+function drawList({ slide = false } = {}) {
+    if (slide) slideRows();
+    else slideFrom = null;
+
     // §7: multi-account is invisible until you want it — one list, a colour
     // per account. A single-account mailbox has nothing to colour.
     const accounts = new Set(state.messages.map((m) => m.account).filter(Boolean));
@@ -304,6 +352,7 @@ function drawList() {
         row.className = "message";
         row.setAttribute("role", "option");
         row.dataset.index = String(index);
+        row.dataset.id = message.id;
         row.id = `message-${index}`;
         if (!message.flags.includes("seen")) row.classList.add("unread");
         if (multi) {
@@ -342,15 +391,19 @@ function drawList() {
         // the pick-up and the let-go.
         row.draggable = true;
         row.addEventListener("dragstart", (event) => {
-            event.dataTransfer.setData("text/plain", message.id);
+            // Dragging one of several picked out takes them all along.
+            const ids = state.marked.has(message.id) ? [...state.marked] : [message.id];
+            event.dataTransfer.setData("text/plain", ids.join("\n"));
             event.dataTransfer.effectAllowed = "move";
-            row.classList.add("is-dragging");
+            for (const other of listEl.children) {
+                if (ids.includes(other.dataset.id)) other.classList.add("is-dragging");
+            }
             // Dragging a message that is not the one under the cursor should
             // move that message, not the selected one.
             state.dragging = message.id;
         });
         row.addEventListener("dragend", () => {
-            row.classList.remove("is-dragging");
+            for (const other of listEl.children) other.classList.remove("is-dragging");
             state.dragging = null;
         });
         row.addEventListener("click", (event) => {
@@ -360,11 +413,19 @@ function drawList() {
                 event.preventDefault();
                 return;
             }
+            if (event.shiftKey) {
+                extendTo(index, { add: event.ctrlKey || event.metaKey });
+                return;
+            }
+            if (event.ctrlKey || event.metaKey) {
+                toggleMark(index);
+                return;
+            }
             // Clicking the message already under the cursor is a second,
             // deliberate look at it. The dwell exists to keep a cursor passing
             // through from marking a mailbox read; a click is not passing
             // through, so it does not have to wait.
-            if (state.selected?.id === message.id) markRead(message);
+            if (state.selected?.id === message.id && !state.marked.size) markRead(message);
             else select(index);
         });
         return row;
@@ -448,20 +509,34 @@ function shortDate(rfc3339) {
 
 // ---- the reading pane ----
 
-async function select(index, { pane = true, cachedOnly = false } = {}) {
+/**
+ * Puts the cursor on a row and opens it. Several messages picked out are let
+ * go of, unless `keep` says this is the selection itself being redrawn.
+ */
+async function select(index, { pane = true, cachedOnly = false, keep = false } = {}) {
     if (index < 0 || index >= state.messages.length) return;
     const message = state.messages[index];
     state.selected = message;
+    settleMarks(keep);
 
+    const several = state.marked.size > 0;
     for (const row of listEl.children) {
-        const on = row.dataset.index === String(index);
+        const at = row.dataset.index === String(index);
+        const on = several ? state.marked.has(row.dataset.id) : at;
         row.setAttribute("aria-selected", on ? "true" : "false");
-        if (on) row.scrollIntoView({ block: "nearest" });
+        row.classList.toggle("is-cursor", several && at);
+        if (at) row.scrollIntoView({ block: "nearest" });
     }
     listEl.setAttribute("aria-activedescendant", `message-${index}`);
     if (pane) showPane("reader");
 
     const seq = ++state.openSeq;
+    if (several) {
+        // Nothing is open, so nothing is being read.
+        clearTimeout(state.readTimer);
+        drawSelection();
+        return;
+    }
     try {
         // The sanitized HTML of §9. A document rather than flattened text is
         // the whole reason this frontend builds DOM.
@@ -478,6 +553,94 @@ async function select(index, { pane = true, cachedOnly = false } = {}) {
     } catch (e) {
         if (seq === state.openSeq) fail(e);
     }
+}
+
+// ---- picking out several ----
+//
+// Shift extends a range from the anchor and ctrl (or cmd) adds and removes
+// single rows, as lists do everywhere. The triage keys, the menu and a drag
+// then act on all of them; moving the cursor without shift lets them go.
+
+/** Holds `state.marked` to its promise: empty, or two or more on screen. */
+function settleMarks(keep) {
+    const cursor = state.selected.id;
+    if (!keep) {
+        state.marked.clear();
+        state.anchor = cursor;
+        return;
+    }
+    const listed = new Set(state.messages.map((m) => m.id));
+    for (const id of state.marked) if (!listed.has(id)) state.marked.delete(id);
+    if (state.marked.size < 2 || !state.marked.has(cursor)) state.marked.clear();
+    if (!listed.has(state.anchor)) state.anchor = cursor;
+}
+
+/** Picks out everything between the anchor and a row, ends included. */
+function extendTo(index, { add = false } = {}) {
+    if (!state.messages.length) return;
+    const to = Math.min(Math.max(index, 0), state.messages.length - 1);
+    let from = state.messages.findIndex((m) => m.id === state.anchor);
+    if (from < 0) from = to;
+    state.anchor = state.messages[from].id;
+    const range = state.messages.slice(Math.min(from, to), Math.max(from, to) + 1);
+    state.marked = new Set([...(add ? state.marked : []), ...range.map((m) => m.id)]);
+    select(to, { pane: false, keep: true });
+}
+
+/** Adds one row to those picked out, or takes it away again. */
+function toggleMark(index) {
+    const { id } = state.messages[index];
+    if (!state.marked.size && state.selected) state.marked.add(state.selected.id);
+    let cursor = index;
+    if (state.marked.delete(id)) {
+        const left = state.messages.flatMap((m, at) => state.marked.has(m.id) ? [at] : []);
+        if (!left.length) return; // The only one there is stays selected.
+        const at = state.messages.findIndex((m) => m.id === state.selected?.id);
+        cursor = left.includes(at) ? at : left.find((i) => i > index) ?? left.at(-1);
+    } else {
+        state.marked.add(id);
+    }
+    state.anchor = state.messages[cursor].id;
+    select(cursor, { pane: false, keep: true });
+}
+
+/** What a key acts on: the messages picked out, or the one under the cursor. */
+function targets() {
+    if (state.marked.size) return state.messages.filter((m) => state.marked.has(m.id));
+    return state.selected ? [state.selected] : [];
+}
+
+const idsOf = (messages) => messages.map((m) => m.id);
+
+/** Sets a flag on all of them, or clears it once every one of them has it. */
+const toggleFlag = (messages, name) =>
+    flag(idsOf(messages), messages.every((m) => m.flags.includes(name))
+        ? { remove: [name] } : { add: [name] });
+
+/** The reading pane while several are picked out: how many, and what to do. */
+function drawSelection() {
+    const messages = targets();
+    const head = document.createElement("div");
+    head.className = "head";
+    const title = document.createElement("h1");
+    title.textContent = `${messages.length} messages selected`;
+    const row = document.createElement("div");
+    row.className = "actions";
+    for (const item of selectionMenu(messages)) {
+        if (!item) continue;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = item[0];
+        button.addEventListener("click", item[2]);
+        row.append(button);
+    }
+    head.append(title, row);
+    readerEl.replaceChildren(head);
+}
+
+/** Back to the one message under the cursor. */
+function clearMarks() {
+    select(state.messages.findIndex((m) => m.id === state.selected?.id), { pane: false });
 }
 
 /// §7: a message read for long enough is read.
@@ -889,13 +1052,33 @@ async function change(run, what) {
     }
 }
 
-const flag = (id, spec) =>
+/**
+ * Splits ids by the account and folder their messages are in.
+ *
+ * The hosted backend keeps one store per account and caches counts per folder,
+ * so a write names both, and messages from several places are several writes.
+ */
+function byFolder(ids) {
+    const batches = new Map();
+    for (const id of ids) {
+        const message = state.messages.find((m) => m.id === id);
+        const key = JSON.stringify([message?.account, message?.folder]);
+        if (!batches.has(key)) {
+            batches.set(key, { account: message?.account, folder: message?.folder, ids: [], unread: 0 });
+        }
+        const batch = batches.get(key);
+        batch.ids.push(id);
+        if (message && !message.flags.includes("seen")) batch.unread += 1;
+    }
+    return [...batches.values()];
+}
+
+/** Flags one message, or an array of them. */
+const flag = (which, spec) =>
     change(async () => {
-        // The account travels with the write for the same reason it does on a
-        // move: the hosted backend keeps one store per account, and the folder
-        // counts it caches are per account too.
-        const account = state.messages.find((message) => message.id === id)?.account;
-        await post("/api/flag", { ids: [id], ...spec, account });
+        for (const { ids, account, folder } of byFolder([which].flat())) {
+            await post("/api/flag", { ids, ...spec, account, folder });
+        }
         // `seen` is what the folder counts count.
         if ([...spec.add ?? [], ...spec.remove ?? []].includes("seen")) await loadFolders();
     }, "changed");
@@ -914,7 +1097,7 @@ const undoStack = [];
 /** Deep enough for a wrong move a few messages ago, shallow enough to end. */
 const UNDO_DEPTH = 20;
 
-/** Puts back the last message that was filed. */
+/** Puts back what the last move filed, however many messages that was. */
 async function undoLast() {
     const last = undoStack.pop();
     if (!last) {
@@ -922,9 +1105,13 @@ async function undoLast() {
         return;
     }
     try {
-        await post("/api/move", { ids: [last.id], folder: last.folder,
-            account: last.account, source_folder: last.movedTo });
-        say(`restored to ${last.folder}`);
+        const folders = new Set(last.batches.map((batch) => batch.folder));
+        while (last.batches.length) {
+            const { ids, account, folder, unread } = last.batches[0];
+            await post("/api/move", { ids, folder, account, source_folder: last.movedTo, unread });
+            last.batches.shift();
+        }
+        say(`restored to ${[...folders].join(", ")}`);
         await Promise.all([reload(), loadFolders()]);
     } catch (error) {
         // It goes back on the stack: the move did not happen, so the thing
@@ -934,50 +1121,69 @@ async function undoLast() {
     }
 }
 
-async function moveTo(id, folder) {
-    const index = state.messages.findIndex((message) => message.id === id);
-    const message = state.messages[index];
-    // Where it was, recorded before it goes. The folder's own path, not the
+/** Files one message, or an array of them as a single step to undo. */
+async function moveTo(which, folder) {
+    const ids = [which].flat();
+    const batches = byFolder(ids);
+    // Where they were, recorded before they go. The folder's own path, not the
     // special use it was filed under, because that is where it has to land.
-    if (message) {
-        undoStack.push({ id, account: message.account, folder: message.folder, movedTo: folder });
+    const undo = { movedTo: folder, batches: batches.filter((batch) => batch.folder) };
+    if (undo.batches.length) {
+        undoStack.push(undo);
         if (undoStack.length > UNDO_DEPTH) undoStack.shift();
     }
-    const request = post("/api/move", { ids: [id], folder,
-        account: message?.account, source_folder: message?.folder,
-        unread: message ? !message.flags.includes("seen") : false });
-    // Trash and junk are never in the list they were filed from, so the row
-    // goes now rather than when the server answers: until then a second `d`
+    // Trash and junk are never in the list they were filed from, so the rows
+    // go now rather than when the server answers: until then a second `d`
     // would act on the message the first one already took, not on the one
     // the cursor has moved on to.
-    const alreadyThere = message && state.folderRecords.some((record) =>
-        record.account === message.account && record.path === message.folder && record.special_use === folder);
-    if (message && (folder === "trash" || folder === "junk") && !alreadyThere) {
-        pendingMoves.add(id);
-        clearTimeout(state.readTimer);
-        state.openSeq += 1;
-        state.messages.splice(index, 1);
-        drawList();
-        clearReader();
-        if (state.messages.length) select(Math.min(index, state.messages.length - 1), { pane: false, cachedOnly: true });
+    if (folder === "trash" || folder === "junk") {
+        takeAway(batches.filter((batch) => batch.folder && !state.folderRecords.some((record) =>
+            record.account === batch.account && record.path === batch.folder
+                && record.special_use === folder)).flatMap((batch) => batch.ids));
     }
+    const done = [];
     try {
-        await request;
-        pendingMoves.delete(id);
-        say(`moved to ${folder}`);
+        for (const batch of batches) {
+            await post("/api/move", { ids: batch.ids, folder,
+                account: batch.account, source_folder: batch.folder, unread: batch.unread });
+            done.push(batch);
+        }
+        for (const id of ids) pendingMoves.delete(id);
+        say(ids.length > 1 ? `${ids.length} messages moved to ${folder}` : `moved to ${folder}`);
         await Promise.all([reload(), loadFolders()]);
     } catch (error) {
-        pendingMoves.delete(id);
-        const at = undoStack.findIndex((entry) => entry.id === id);
-        if (at >= 0) undoStack.splice(at, 1);
+        for (const id of ids) pendingMoves.delete(id);
+        // Only what did move is left to undo.
+        undo.batches = undo.batches.filter((batch) => done.includes(batch));
+        const at = undoStack.indexOf(undo);
+        if (at >= 0 && !undo.batches.length) undoStack.splice(at, 1);
         await reload();
         fail(error);
     }
 }
 
-const snooze = (id, until) =>
+/** Takes rows off the screen ahead of the server's answer. */
+function takeAway(ids) {
+    if (!ids.length) return;
+    for (const id of ids) pendingMoves.add(id);
+    clearTimeout(state.readTimer);
+    state.openSeq += 1;
+
+    const previous = state.selected?.id;
+    const previousAt = state.messages.findIndex((m) => m.id === previous);
+    const below = state.messages.slice(previousAt + 1).map((m) => m.id);
+    state.messages = state.messages.filter((m) => !pendingMoves.has(m.id));
+    drawList({ slide: true });
+    if (!state.messages.length || pendingMoves.has(previous)) clearReader();
+    if (state.messages.length) {
+        select(landingSpot(state.messages, previous, below, previousAt),
+               { pane: false, cachedOnly: true, keep: true });
+    }
+}
+
+const snooze = (which, until) =>
     change(async () => {
-        const done = await post("/api/snooze", { ids: [id], until });
+        const done = await post("/api/snooze", { ids: [which].flat(), until });
         // §7: a snooze is local until M8, so the interface names the machine
         // holding the timer rather than implying it is synced.
         say(`snoozed until ${done.until} — on ${done.device}`);
@@ -1142,15 +1348,16 @@ function acceptDrops(node, path, account) {
     node.addEventListener("drop", async (event) => {
         event.preventDefault();
         node.classList.remove("is-drop-target");
-        const id = event.dataTransfer.getData("text/plain") || state.dragging;
-        if (!id) return;
-        const message = state.messages.find((m) => m.id === id);
-        if (account && message && message.account !== account) {
-            fail(new Error(`${message.account} and ${account} are different accounts`));
+        const dropped = event.dataTransfer.getData("text/plain") || state.dragging;
+        if (!dropped) return;
+        const find = (id) => state.messages.find((m) => m.id === id);
+        const ids = dropped.split("\n").filter((id) => id && find(id)?.folder !== path);
+        const stranger = ids.map(find).find((m) => account && m && m.account !== account);
+        if (stranger) {
+            fail(new Error(`${stranger.account} and ${account} are different accounts`));
             return;
         }
-        if (message && message.folder === path) return;
-        await moveTo(id, path);
+        if (ids.length) await moveTo(ids, path);
     });
 }
 
@@ -1470,23 +1677,33 @@ const keys = {
     End: () => select(state.messages.length - 1),
     PageDown: () => page(1),
     PageUp: () => page(-1),
-    w: () => withSelected(readAndNext),
-    a: () => withSelected((m) => moveTo(m.id, "archive")),
-    s: () => withSelected((m) => moveTo(m.id, "junk")),
-    d: () => withSelected((m) => moveTo(m.id, "trash")),
-    f: () => withSelected((m) => flag(m.id, m.flags.includes("flagged")
-        ? { remove: ["flagged"] } : { add: ["flagged"] })),
-    W: () => withSelected((m) => flag(m.id, m.flags.includes("seen")
-        ? { remove: ["seen"] } : { add: ["seen"] })),
+    // Several picked out are read where they are: there is no one "next".
+    w: () => withTargets((all) => all.length > 1
+        ? flag(idsOf(all), { add: ["seen"] }) : readAndNext(all[0])),
+    a: () => withTargets((all) => moveTo(idsOf(all), "archive")),
+    s: () => withTargets((all) => moveTo(idsOf(all), "junk")),
+    d: () => withTargets((all) => moveTo(idsOf(all), "trash")),
+    f: () => withTargets((all) => toggleFlag(all, "flagged")),
+    W: () => withTargets((all) => toggleFlag(all, "seen")),
     u: () => undoLast(),
-    z: () => withSelected((m) => snooze(m.id, "tomorrow")),
+    z: () => withTargets((all) => snooze(idsOf(all), "tomorrow")),
     "/": () => el("search").focus(),
     m: () => compose(null),
-    r: () => replyTo("sender"),
-    R: () => replyTo("all"),
-    F: () => replyTo("forward"),
+    r: () => replyToOne("sender"),
+    R: () => replyToOne("all"),
+    F: () => replyToOne("forward"),
     "@": () => syncNow(),
     "?": () => { if (!el("help-window").open) el("help-window").showModal(); },
+};
+
+/** With shift, the keys that move the cursor take the rows they pass along. */
+const extendKeys = {
+    ArrowDown: () => extendBy(1),
+    ArrowUp: () => extendBy(-1),
+    PageDown: () => extendBy(pageRows()),
+    PageUp: () => extendBy(-pageRows()),
+    Home: () => extendTo(0),
+    End: () => extendTo(state.messages.length - 1),
 };
 
 /**
@@ -1512,8 +1729,19 @@ function move(delta) {
     select(next, { pane: false });
 }
 
-function withSelected(run) {
-    if (state.selected) run(state.selected);
+function extendBy(delta) {
+    extendTo(state.messages.findIndex((m) => m.id === state.selected?.id) + delta);
+}
+
+function withTargets(run) {
+    const all = targets();
+    if (all.length) run(all);
+}
+
+/** A reply answers one message, and with several picked out none is open. */
+function replyToOne(mode) {
+    if (state.marked.size) say("select a single message to reply or forward");
+    else replyTo(mode);
 }
 
 /** True when the list shows only unread mail, so reading takes a message out. */
@@ -1641,12 +1869,14 @@ document.addEventListener("keydown", (event) => {
     }
     if (event.key === "Escape") {
         if (typing) event.target.blur();
+        else if (state.marked.size) clearMarks();
         else if (state.query) { el("search").value = ""; run(""); }
         return;
     }
     if (typing || event.metaKey || event.ctrlKey || event.altKey) return;
 
-    const action = keys[event.key];
+    const action = (event.shiftKey && state.focusPane === "list" && extendKeys[event.key])
+        || keys[event.key];
     if (action) {
         event.preventDefault();
         action();
@@ -1895,6 +2125,24 @@ function messageMenu(message) {
     ];
 }
 
+/** What can be done to several messages at once. */
+function selectionMenu(messages) {
+    const ids = idsOf(messages);
+    const seen = messages.every((m) => m.flags.includes("seen"));
+    const flagged = messages.every((m) => m.flags.includes("flagged"));
+    return [
+        [seen ? "Mark unread" : "Mark read", "W", () => toggleFlag(messages, "seen")],
+        [flagged ? "Unflag" : "Flag", "f", () => toggleFlag(messages, "flagged")],
+        null,
+        ["Archive", "a", () => moveTo(ids, "archive")],
+        ["Move to trash", "d", () => moveTo(ids, "trash")],
+        ["Mark spam", "s", () => moveTo(ids, "junk")],
+        ["Snooze until tomorrow", "z", () => snooze(ids, "tomorrow")],
+        null,
+        ["Clear selection", "Esc", clearMarks],
+    ];
+}
+
 /** What can be done to a folder. */
 function folderMenu(button) {
     const scope = button.dataset.query;
@@ -1946,7 +2194,8 @@ document.addEventListener("contextmenu", (event) => {
         const message = state.messages[Number(row.dataset.index)];
         if (!message) return;
         event.preventDefault();
-        openMenu(messageMenu(message), event.clientX, event.clientY);
+        openMenu(state.marked.has(message.id) ? selectionMenu(targets()) : messageMenu(message),
+            event.clientX, event.clientY);
         return;
     }
     if (folder) {
@@ -1963,7 +2212,11 @@ document.addEventListener("contextmenu", (event) => {
 });
 
 for (const name of ["click", "scroll", "blur"]) {
-    window.addEventListener(name, () => { if (!menuEl.hidden) closeMenu(); }, true);
+    window.addEventListener(name, (event) => {
+        // The window losing focus, not the list losing it to the menu itself.
+        if (name === "blur" && event.target !== window) return;
+        if (!menuEl.hidden) closeMenu();
+    }, true);
 }
 
 // ---- panes, on a screen too narrow for three ----

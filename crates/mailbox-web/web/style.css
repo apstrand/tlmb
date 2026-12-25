@@ -384,6 +384,9 @@ li.message {
     overflow: hidden;
     border-bottom: 1px solid var(--line);
     cursor: pointer;
+    /* A shift-click picks out rows, not the text between two clicks. */
+    -webkit-user-select: none;
+    user-select: none;
     /* Vertical drags scroll the list; horizontal ones are a swipe. */
     touch-action: pan-y;
 }
@@ -402,6 +405,8 @@ li.message > .row {
 
 li.message:hover > .row { background: var(--bg-sunken); }
 li.message[aria-selected="true"] > .row { background: var(--accent-soft); }
+/* Among several picked out, the one the next shift+arrow moves from. */
+li.message.is-cursor > .row { box-shadow: inset 0 0 0 1px var(--accent); }
 
 /* ---- swiping ---- */
 

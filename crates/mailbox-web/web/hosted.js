@@ -457,7 +457,8 @@ async function flag(value) {
     // server counts would otherwise keep reporting the count from the last
     // sync until the next one.
     const record = result.messages?.find((message) => message.changed);
-    const delta = value.add?.includes("seen") ? -1 : value.remove?.includes("seen") ? 1 : 0;
+    const count = Math.max(1, result.messages?.filter((message) => message.changed).length ?? 0);
+    const delta = value.add?.includes("seen") ? -count : value.remove?.includes("seen") ? count : 0;
     const messageFolder = record?.folder ?? value.folder;
     if (messageFolder && delta && value.account) {
         const settings = await loadSettings();
@@ -477,16 +478,18 @@ async function flag(value) {
 async function move(value) {
     const result = await core("move", value);
     // Keep cached server counts responsive until the queued move is replayed.
-    if (result.changed && value.ids?.length === 1 && value.account && value.source_folder) {
+    // The page sends one request per source folder, and `unread` is how many
+    // of the ids are unread.
+    if (result.changed && value.ids?.length && value.account && value.source_folder) {
         const settings = await loadSettings();
         const remote = settings.remoteFolders?.[value.account];
         if (remote) {
             const target = remote.find((folder) => folder.path === value.folder || folder.special_use === value.folder);
             if (target && target.path !== value.source_folder) {
                 const updated = remote.map((folder) => {
-                    const delta = folder.path === value.source_folder ? -1 : folder.path === target.path ? 1 : 0;
-                    return { ...folder, total: Math.max(0, folder.total + delta),
-                        unread: Math.max(0, folder.unread + (value.unread ? delta : 0)) };
+                    const sign = folder.path === value.source_folder ? -1 : folder.path === target.path ? 1 : 0;
+                    return { ...folder, total: Math.max(0, folder.total + sign * value.ids.length),
+                        unread: Math.max(0, folder.unread + sign * Number(value.unread ?? 0)) };
                 });
                 await saveSettings({ ...settings, remoteFolders: { ...settings.remoteFolders, [value.account]: updated } });
             }

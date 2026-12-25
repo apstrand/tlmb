@@ -110,6 +110,13 @@ unread mail, `w` stays put, because the message it read leaves the list and the
 next one moves up into its place. `f` flags, `W` toggles read, `u` undoes the
 last move.
 
+To act on several messages at once, hold shift with the arrows (or PgUp, PgDn,
+Home, End) to select a range, shift-click for a range with the mouse, or
+ctrl-click (cmd on a Mac) to add and remove single messages. The same keys, the
+right-click menu, and dragging to a folder then act on all of them, and one `u`
+undoes the whole move. Escape clears the selection. This is in the graphical
+interface; the terminal works on one message at a time.
+
 The others worth remembering are `j`/`k` to move, `r` to reply, `F` to
 forward, `m` to write, `/` to search, and `@` to sync. In the terminal, `S`
 saves a message and `v` lists its attachments. The terminal interface

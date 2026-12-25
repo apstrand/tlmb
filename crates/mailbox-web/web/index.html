@@ -197,7 +197,7 @@
       <button type="button" id="filter-attachment" class="text" aria-pressed="false">Attachments</button>
     </div>
     <p id="list-coverage" hidden>Only downloaded mail is shown. Open a folder or load more to include older messages.</p>
-    <ol id="list" role="listbox" aria-label="Messages" tabindex="0"></ol>
+    <ol id="list" role="listbox" aria-multiselectable="true" aria-label="Messages" tabindex="0"></ol>
     <p id="list-empty" class="empty" hidden>No messages</p>
     <button id="load-more" class="text" hidden>Load more headers</button>
   </section>
@@ -249,6 +249,7 @@
   <dl class="shortcut-list">
     <dt>j / ↓</dt><dd>Next message</dd><dt>k / ↑</dt><dd>Previous message</dd>
     <dt>g / G</dt><dd>First / last message</dd><dt>PgUp / PgDn</dt><dd>Page up / down</dd>
+    <dt>Shift+↓ / ↑</dt><dd>Select several</dd><dt>Esc</dt><dd>Clear selection</dd>
     <dt>Enter</dt><dd>Open message</dd><dt>w</dt><dd>Mark read, then next</dd>
     <dt>a</dt><dd>Archive</dd><dt>s</dt><dd>Mark spam</dd><dt>d</dt><dd>Move to trash</dd>
     <dt>f</dt><dd>Toggle flag</dd><dt>W</dt><dd>Toggle read</dd>
