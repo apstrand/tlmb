@@ -454,15 +454,22 @@ li.message .preview { color: var(--text-dim); font-size: 13px; }
 li.message .marks { color: var(--flagged); }
 
 /* §7: one list, a colour per account, only when there is more than one. */
-li.message.multi-account {
-    border-left: 3px solid hsl(var(--account-hue) 55% 48%);
+li.message .account-mark {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 3px;
+    background: hsl(var(--account-hue) 55% 48%);
+    z-index: 1;
 }
-li.message.multi-account > .row { padding-left: calc(.7rem - 3px); }
+/* Three pixels are hard to land a pointer on; the hover area is wider. */
+li.message .account-mark::after {
+    content: "";
+    position: absolute;
+    inset: 0 -6px 0 0;
+}
 
 @media (prefers-color-scheme: dark) {
-    li.message.multi-account {
-        border-left-color: hsl(var(--account-hue) 50% 62%);
-    }
+    li.message .account-mark { background: hsl(var(--account-hue) 50% 62%); }
 }
 
 /* ---- the reading pane ---- */

@@ -326,6 +326,14 @@ function drawList() {
             span("preview", message.preview ?? ""),
         );
         row.append(content);
+        if (multi) {
+            // The stripe says which account the message is in; on its own
+            // a colour explains nothing, so hovering it names the account.
+            const stripe = span("account-mark", "");
+            stripe.title = `Account: ${message.account}`;
+            stripe.setAttribute("aria-hidden", "true");
+            row.append(stripe);
+        }
         if (marks.trim()) row.querySelector(".date").prepend(span("marks", marks + " "));
 
         // Dragging a message to a folder files it — the mouse's version of
