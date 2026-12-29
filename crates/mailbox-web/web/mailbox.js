@@ -217,24 +217,35 @@ function logSyncResult(result) {
  * working down it after every key: the row `w` left jumped to the bottom, the
  * cursor jumped up with the rest, and the next `d` landed on a message nobody
  * had looked at. So a reload of the same list takes away rows that have gone
- * and adds rows that are new, each just before the next row the store lists
- * after it that is already on screen; it never reorders what is there. A
- * different question — another folder, a search — starts afresh.
+ * and adds rows that are new; it never reorders what is there. A different
+ * question — another folder, a search — starts afresh.
+ *
+ * A new row goes above the first row on screen that the store lists after it.
+ * That includes rows read but left in place, so new mail lands at the top and
+ * not under everything read since. Such a row is above mail the store now
+ * lists before it, so its date decides: a message older than it, one brought
+ * back by undo say, goes further down, where it came from.
  */
 function keepOrder(shown, fresh) {
     if (!shown.length) return fresh;
-    const was = new Map(shown.map((message, at) => [message.id, at]));
-    const kept = [];
-    let waiting = [];
-    for (const message of fresh) {
-        waiting.push(message);
-        if (was.has(message.id)) {
-            kept.push([was.get(message.id), waiting]);
-            waiting = [];
-        }
+    const was = new Set(shown.map((message) => message.id));
+    const rank = new Map(fresh.map((message, at) => [message.id, at]));
+    const rows = shown.filter((message) => rank.has(message.id)).map((message) => ({
+        message: fresh[rank.get(message.id)], rank: rank.get(message.id), leftInPlace: false, before: [],
+    }));
+    let lowest = Infinity;
+    for (const row of [...rows].reverse()) {
+        row.leftInPlace = lowest < row.rank;
+        lowest = Math.min(lowest, row.rank);
     }
-    kept.sort((a, b) => a[0] - b[0]);
-    return kept.flatMap(([, run]) => run).concat(waiting);
+    const last = [];
+    fresh.forEach((message, at) => {
+        if (was.has(message.id)) return;
+        const next = rows.find((row) => row.rank > at
+            && !(row.leftInPlace && row.message.date > message.date));
+        (next ? next.before : last).push(message);
+    });
+    return rows.flatMap((row) => [...row.before, row.message]).concat(last);
 }
 
 /**

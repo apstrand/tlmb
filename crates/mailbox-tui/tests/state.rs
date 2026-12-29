@@ -110,26 +110,52 @@ fn a_reload_keeps_the_rows_where_they_were() {
         "a kept row should still take the store's newer copy");
 }
 
-/// New mail goes in where the store puts it among the rows already there.
+/// New mail goes above rows that were read and left in place, not under them.
 #[test]
-fn a_reload_puts_new_mail_beside_its_neighbours() {
+fn a_reload_puts_new_mail_at_the_top() {
     let shown = vec![
-        message("a", "A", true),
-        message("b", "B", false),
-        message("c", "C", false),
+        dated("e", 5, true),
+        dated("d", 4, true),
+        dated("c", 3, false),
+        dated("b", 2, false),
     ];
     let fresh = vec![
-        message("new", "New", false),
-        message("b", "B", false),
-        message("c", "C", false),
-        message("a", "A", true),
-        message("tail", "Tail", true),
+        dated("new", 6, false),
+        dated("c", 3, false),
+        dated("b", 2, false),
+        dated("e", 5, true),
+        dated("d", 4, true),
+        dated("tail", 1, true),
     ];
-    let order: Vec<String> = mailbox_tui::app::keep_order(&shown, fresh)
+    assert_eq!(kept(&shown, fresh), ["new", "e", "d", "c", "b", "tail"]);
+}
+
+/// Undoing a `d` puts the row back where it was, below the newer mail read
+/// before it.
+#[test]
+fn a_reload_puts_a_restored_row_back_in_its_place() {
+    let shown = vec![dated("d", 4, true), dated("b", 2, false), dated("a", 1, false)];
+    let fresh = vec![
+        dated("c", 3, false),
+        dated("b", 2, false),
+        dated("a", 1, false),
+        dated("d", 4, true),
+    ];
+    assert_eq!(kept(&shown, fresh), ["d", "c", "b", "a"]);
+}
+
+fn dated(id: &str, day: u32, seen: bool) -> MessageSummary {
+    MessageSummary {
+        date: format!("2026-09-{day:02}T12:00:00Z"),
+        ..message(id, id, seen)
+    }
+}
+
+fn kept(shown: &[MessageSummary], fresh: Vec<MessageSummary>) -> Vec<String> {
+    mailbox_tui::app::keep_order(shown, fresh)
         .into_iter()
         .map(|m| m.id)
-        .collect();
-    assert_eq!(order, ["a", "new", "b", "c", "tail"]);
+        .collect()
 }
 
 // ---- movement ----

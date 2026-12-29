@@ -530,8 +530,8 @@ impl App {
     /// down it after every key: the row `w` left jumped to the bottom, the
     /// cursor jumped up with the rest, and the next `d` landed on a message
     /// that had not been looked at. So a reload only takes away rows that have
-    /// gone and adds rows that are new, each beside the neighbour the store
-    /// put it next to; it never reorders what was already there. Asking a
+    /// gone and adds rows that are new (see [`keep_order`]); it never reorders
+    /// what was already there. Asking a
     /// different question — another folder, a search — starts afresh in the
     /// store's order (see [`App::reload`]).
     ///
@@ -1167,35 +1167,68 @@ impl App {
 
 /// `fresh`, in the order `shown` already has where the two share a message.
 ///
-/// A message only in `fresh` goes in just before the next message that `fresh`
-/// lists after it and `shown` already has, which is where the store would put
-/// it among them; with none after it, it goes at the end. A message only in
-/// `shown` has gone, and goes.
+/// A message only in `fresh` goes above the first row of `shown` that `fresh`
+/// lists after it; with none after it, it goes at the end. That includes rows
+/// read but left in place, so new mail lands at the top and not under
+/// everything read since. Such a row is above mail the store now lists before
+/// it, so its date decides: a message older than it, one brought back by undo
+/// say, goes further down, where it came from. A message only in `shown` has
+/// gone, and goes.
 pub fn keep_order(shown: &[MessageSummary], fresh: Vec<MessageSummary>) -> Vec<MessageSummary> {
+    struct Row {
+        rank: usize,
+        date: String,
+        left_in_place: bool,
+        before: Vec<MessageSummary>,
+    }
+
     if shown.is_empty() {
         return fresh;
     }
-    let was: std::collections::HashMap<&str, usize> = shown
+    let ranks: std::collections::HashMap<&str, usize> = fresh
         .iter()
         .enumerate()
-        .map(|(i, m)| (m.id.as_str(), i))
+        .map(|(rank, m)| (m.id.as_str(), rank))
         .collect();
-    let mut kept: Vec<(usize, Vec<MessageSummary>)> = Vec::new();
-    let mut waiting: Vec<MessageSummary> = Vec::new();
-    for message in fresh {
-        match was.get(message.id.as_str()) {
-            Some(&at) => {
-                waiting.push(message);
-                kept.push((at, std::mem::take(&mut waiting)));
-            }
-            None => waiting.push(message),
+    let mut rows: Vec<Row> = shown
+        .iter()
+        .filter_map(|m| ranks.get(m.id.as_str()))
+        .map(|&rank| Row {
+            rank,
+            date: fresh[rank].date.clone(),
+            left_in_place: false,
+            before: Vec::new(),
+        })
+        .collect();
+    let mut lowest = usize::MAX;
+    for row in rows.iter_mut().rev() {
+        row.left_in_place = lowest < row.rank;
+        lowest = lowest.min(row.rank);
+    }
+
+    let was: std::collections::HashSet<&str> = shown.iter().map(|m| m.id.as_str()).collect();
+    let mut kept = std::collections::HashMap::new();
+    let mut last = Vec::new();
+    for (rank, message) in fresh.into_iter().enumerate() {
+        if was.contains(message.id.as_str()) {
+            kept.insert(rank, message);
+            continue;
+        }
+        let next = rows
+            .iter_mut()
+            .find(|row| row.rank > rank && !(row.left_in_place && row.date > message.date));
+        match next {
+            Some(row) => row.before.push(message),
+            None => last.push(message),
         }
     }
-    kept.sort_by_key(|(at, _)| *at);
-    kept.into_iter()
-        .flat_map(|(_, run)| run)
-        .chain(waiting)
-        .collect()
+    let mut ordered = Vec::with_capacity(kept.len() + last.len());
+    for row in rows {
+        ordered.extend(row.before);
+        ordered.extend(kept.remove(&row.rank));
+    }
+    ordered.extend(last);
+    ordered
 }
 
 impl Default for App {
