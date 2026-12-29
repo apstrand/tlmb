@@ -34,6 +34,17 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.1.27" date="2026-12-29">
+      <description>
+        <p>Selects several messages at once in the window and the browser:
+        shift with the arrows or a click takes a range, ctrl-click adds and
+        removes single rows, and the triage keys, the menu and a drag act on
+        all of them as one step to undo. New mail now appears at the top of
+        the list, above rows read and left in place. Hovering an account's
+        stripe shows its name, and the right-click menu no longer closes
+        itself.</p>
+      </description>
+    </release>
     <release version="0.1.26" date="2026-12-13">
       <description>
         <p>Triage keeps its place: after w or d the rows stay where they are,
